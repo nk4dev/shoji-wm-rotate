@@ -1,0 +1,43 @@
+{
+  "name": "shoji-wm-rotate",
+  "version": "0.1.0",
+  "description": "Non-destructive display rotation extension for ShojiWM",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sensor": {
+      "types": "./dist/sensor.d.ts",
+      "import": "./dist/sensor.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/rotate.test.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nk4dev/shoji-wm-rotate.git"
+  },
+  "keywords": [
+    "shojiwm",
+    "wayland",
+    "display",
+    "rotation",
+    "extension"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  }
+}
