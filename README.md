@@ -50,6 +50,30 @@ const barButton = {
 };
 ```
 
+### ShojiWM Embedded Runtime Notes
+
+When integrating into `~/.config/shojiwm/src/index.tsx`:
+
+1. **Use a relative import path:** ShojiWM's embedded Deno/V8 runtime resolves hardcoded specifiers (such as `shoji_wm` and `shoji_wm/types`) and relative file paths, not arbitrary bare `node_modules/` package names.
+   ```ts
+   import {
+     createDisplayRotateExtension,
+     type WaylandTransform,
+   } from '../node_modules/shoji-wm-rotate/dist/index.js';
+   ```
+2. **Map `WaylandTransform` to ShojiWM's `OutputTransform`:** ShojiWM expects `'normal' | 'rotate-90' | 'rotate-180' | 'rotate-270'` (exported from `shoji_wm/types`), whereas `shoji-wm-rotate` outputs `'normal' | '90' | '180' | '270'`.
+   ```ts
+   import type { OutputTransform } from 'shoji_wm/types';
+
+   const TO_OUTPUT_TRANSFORM: Record<WaylandTransform, OutputTransform> = {
+     normal: 'normal',
+     '90': 'rotate-90',
+     '180': 'rotate-180',
+     '270': 'rotate-270',
+   };
+   ```
+3. **Avoid `Super+Shift+R`:** ShojiWM uses `Super+Shift+R` for config hot reload by default, so bind rotation to non-conflicting keys (for example `Super+Alt+R` / `Super+Ctrl+Alt+R`).
+
 ### API Reference
 
 #### `createDisplayRotateExtension(options)`
