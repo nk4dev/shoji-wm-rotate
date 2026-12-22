@@ -11,6 +11,16 @@ import {
   startMonitorSensor,
   type SensorProcessLike,
 } from '../dist/sensor.js';
+import {
+  ANGLE_TO_CALIBRATION_MATRIX,
+  getTouchCalibrationMatrix,
+  transformTouchPoint,
+} from '../dist/touch.js';
+import {
+  OSK_CANDIDATES,
+  buildOskInstallCommand,
+  detectInstalledOsk,
+} from '../dist/osk.js';
 
 interface CallRecord {
   outputName: string;
@@ -273,5 +283,46 @@ describe('sensor helper', () => {
 
     assert.equal(missingCalled, true);
     assert.equal(handle.isRunning(), false);
+  });
+});
+
+describe('touch helper', () => {
+  it('returns defensive copies of libinput calibration matrices', () => {
+    assert.deepEqual(ANGLE_TO_CALIBRATION_MATRIX[0], [1, 0, 0, 0, 1, 0]);
+    assert.deepEqual(ANGLE_TO_CALIBRATION_MATRIX[90], [0, -1, 1, 1, 0, 0]);
+    assert.deepEqual(ANGLE_TO_CALIBRATION_MATRIX[180], [-1, 0, 1, 0, -1, 1]);
+    assert.deepEqual(ANGLE_TO_CALIBRATION_MATRIX[270], [0, 1, 0, -1, 0, 1]);
+
+    const copy = getTouchCalibrationMatrix(90);
+    copy[0] = 999;
+    assert.deepEqual(ANGLE_TO_CALIBRATION_MATRIX[90], [0, -1, 1, 1, 0, 0]);
+  });
+
+  it('transforms normalized touch coordinates across all rotation angles', () => {
+    assert.deepEqual(transformTouchPoint(0, 0, 0), { x: 0, y: 0 });
+    assert.deepEqual(transformTouchPoint(0, 0, 90), { x: 1, y: 0 });
+    assert.deepEqual(transformTouchPoint(0, 1, 90), { x: 0, y: 0 });
+    assert.deepEqual(transformTouchPoint(0, 0, 180), { x: 1, y: 1 });
+    assert.deepEqual(transformTouchPoint(1, 0, 270), { x: 0, y: 0 });
+    assert.deepEqual(transformTouchPoint(0, 0, 270), { x: 0, y: 1 });
+  });
+});
+
+describe('OSK helper', () => {
+  it('detects installed OSK candidates in order', () => {
+    assert.deepEqual(
+      detectInstalledOsk(OSK_CANDIDATES, (bin) => bin === 'squeekboard'),
+      { installed: true, foundBinary: 'squeekboard' },
+    );
+    assert.deepEqual(
+      detectInstalledOsk(OSK_CANDIDATES, () => false),
+      { installed: false, foundBinary: null },
+    );
+  });
+
+  it('builds install commands for supported package managers', () => {
+    assert.equal(buildOskInstallCommand('pacman').display, 'sudo pacman -S wvkbd');
+    assert.equal(buildOskInstallCommand('apt').display, 'sudo apt install wvkbd');
+    assert.equal(buildOskInstallCommand('dnf').display, 'sudo dnf install wvkbd');
   });
 });

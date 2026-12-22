@@ -13,17 +13,28 @@
     "./sensor": {
       "types": "./dist/sensor.d.ts",
       "import": "./dist/sensor.js"
+    },
+    "./touch": {
+      "types": "./dist/touch.d.ts",
+      "import": "./dist/touch.js"
+    },
+    "./osk": {
+      "types": "./dist/osk.d.ts",
+      "import": "./dist/osk.js"
     }
   },
   "files": [
     "dist",
+    "scripts",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test tests/rotate.test.ts"
+    "test": "npm run build && node --test tests/rotate.test.ts",
+    "check:osk": "node scripts/check-osk.mjs",
+    "postinstall": "node scripts/check-osk.mjs"
   },
   "repository": {
     "type": "git",
