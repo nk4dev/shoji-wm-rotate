@@ -66,11 +66,143 @@ export interface SensorHandle {
   isRunning(): boolean;
 }
 
-function decodeChunk(chunk: string | Uint8Array): string {
-  if (typeof chunk === 'string') {
-    return chunk;
+export interface PoseSample {
+  /** Front-back tilt in degrees (roughly -180..180). */
+  beta: number | null | undefined;
+  /** Left-right tilt in degrees (roughly -90..90). */
+  gamma: number | null | undefined;
+}
+
+export interface DevicePoseDetectorOptions {
+  /** Initial accepted angle. Defaults to `0`. */
+  initialAngle?: RotationAngle;
+  /** Deadzone in degrees around flat/face-down where orientation changes are ignored. Defaults to `15`. */
+  flatDeadzoneDeg?: number;
+  /** Extra margin in degrees required before switching axes to prevent chattering. Defaults to `10`. */
+  hysteresisDeg?: number;
+  /** Consecutive matching samples required before committing a new angle. Defaults to `3`. */
+  confirmSamples?: number;
+  /** Invert gamma sign mapping if a device reports mirrored left/right tilt. Defaults to `false`. */
+  invertGamma?: boolean;
+}
+
+/**
+ * Pure, environment-independent orientation detector for `beta`/`gamma` pose samples.
+ * Applies flat/face-down deadzone filtering, axis hysteresis, and consecutive-sample confirmation.
+ */
+export class DevicePoseDetector {
+  private currentAngle: RotationAngle;
+  private pendingAngle: RotationAngle | null = null;
+  private pendingCount = 0;
+
+  private readonly flatDeadzoneDeg: number;
+  private readonly hysteresisDeg: number;
+  private readonly confirmSamples: number;
+  private readonly invertGamma: boolean;
+
+  constructor(options: DevicePoseDetectorOptions = {}) {
+    this.currentAngle = options.initialAngle ?? 0;
+    this.flatDeadzoneDeg = options.flatDeadzoneDeg ?? 15;
+    this.hysteresisDeg = options.hysteresisDeg ?? 10;
+    this.confirmSamples = Math.max(1, Math.floor(options.confirmSamples ?? 3));
+    this.invertGamma = options.invertGamma ?? false;
+
+    if (!Number.isFinite(this.flatDeadzoneDeg) || this.flatDeadzoneDeg < 0) {
+      throw new RangeError('flatDeadzoneDeg must be a non-negative finite number.');
+    }
+    if (!Number.isFinite(this.hysteresisDeg) || this.hysteresisDeg < 0) {
+      throw new RangeError('hysteresisDeg must be a non-negative finite number.');
+    }
   }
-  return new TextDecoder().decode(chunk);
+
+  /**
+   * Processes one pose sample. Returns the newly confirmed `RotationAngle`,
+   * or `null` when the sample is ignored, flat/face-down, unchanged, or still confirming.
+   */
+  public detect(sample: PoseSample): RotationAngle | null {
+    const { beta, gamma } = sample;
+    if (
+      typeof beta !== 'number' ||
+      typeof gamma !== 'number' ||
+      !Number.isFinite(beta) ||
+      !Number.isFinite(gamma)
+    ) {
+      this.resetPending();
+      return null;
+    }
+
+    const absBeta = Math.abs(beta);
+    const absGamma = Math.abs(gamma);
+
+    // Flat or face-down deadzone: ignore orientation changes.
+    if (absBeta < this.flatDeadzoneDeg && absGamma < this.flatDeadzoneDeg) {
+      this.resetPending();
+      return null;
+    }
+
+    const candidate = this.classify(beta, gamma, absBeta, absGamma);
+    if (candidate === null || candidate === this.currentAngle) {
+      this.resetPending();
+      return null;
+    }
+
+    if (this.pendingAngle === candidate) {
+      this.pendingCount += 1;
+    } else {
+      this.pendingAngle = candidate;
+      this.pendingCount = 1;
+    }
+
+    if (this.pendingCount >= this.confirmSamples) {
+      this.currentAngle = candidate;
+      this.resetPending();
+      return candidate;
+    }
+
+    return null;
+  }
+
+  /** Returns the last confirmed angle. */
+  public getCurrentAngle(): RotationAngle {
+    return this.currentAngle;
+  }
+
+  /** Resets pending sample confirmation state (optionally updating current angle). */
+  public reset(angle?: RotationAngle): void {
+    if (angle !== undefined) {
+      this.currentAngle = angle;
+    }
+    this.resetPending();
+  }
+
+  private resetPending(): void {
+    this.pendingAngle = null;
+    this.pendingCount = 0;
+  }
+
+  private classify(
+    beta: number,
+    gamma: number,
+    absBeta: number,
+    absGamma: number,
+  ): RotationAngle | null {
+    const effectiveGamma = this.invertGamma ? -gamma : gamma;
+    const isPortraitCurrent = this.currentAngle === 90 || this.currentAngle === 270;
+
+    if (absBeta >= absGamma) {
+      // Switching from portrait to landscape requires exceeding hysteresis margin.
+      if (isPortraitCurrent && absBeta - absGamma < this.hysteresisDeg) {
+        return null;
+      }
+      return beta >= 0 ? 0 : 180;
+    }
+
+    // Switching from landscape to portrait requires exceeding hysteresis margin.
+    if (!isPortraitCurrent && absGamma - absBeta < this.hysteresisDeg) {
+      return null;
+    }
+    return effectiveGamma >= 0 ? 90 : 270;
+  }
 }
 
 /**
@@ -92,21 +224,49 @@ export function startMonitorSensor(options: MonitorSensorOptions): SensorHandle 
   let running = false;
   let child: SensorProcessLike | null = null;
   let buffer = '';
+  let decoder: TextDecoder | null = null;
+  const hasTextDecoder = typeof TextDecoder === 'function';
+
+  const decodeBytes = (chunk: Uint8Array): string => {
+    if (hasTextDecoder) {
+      if (!decoder) {
+        decoder = new TextDecoder();
+      }
+      return decoder.decode(chunk, { stream: true });
+    }
+    let out = '';
+    for (let i = 0; i < chunk.length; i += 1) {
+      out += String.fromCharCode(chunk[i]!);
+    }
+    return out;
+  };
+
+  const emitLine = (line: string): void => {
+    const angle = parseMonitorSensorLine(line);
+    if (angle !== null) {
+      onAngle(angle);
+    }
+  };
 
   const onData = (chunk: string | Uint8Array): void => {
     if (stopped) {
       return;
     }
 
-    buffer += decodeChunk(chunk);
+    buffer += typeof chunk === 'string' ? chunk : decodeBytes(chunk);
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() ?? '';
 
     for (const line of lines) {
-      const angle = parseMonitorSensorLine(line);
-      if (angle !== null) {
-        onAngle(angle);
-      }
+      emitLine(line);
+    }
+  };
+
+  const flushBuffer = (): void => {
+    const tail = buffer + (decoder ? decoder.decode() : '');
+    buffer = '';
+    if (tail.length > 0) {
+      emitLine(tail);
     }
   };
 
@@ -134,12 +294,16 @@ export function startMonitorSensor(options: MonitorSensorOptions): SensorHandle 
     onError?.(error);
   };
 
-  const handleClose = (): void => {
+  const handleClose = (code: number | null): void => {
     if (stopped) {
       return;
     }
     stopped = true;
+    flushBuffer();
     cleanup();
+    if (code !== null && code !== 0) {
+      onError?.(new Error(`${command} exited with code ${String(code)}`));
+    }
   };
 
   const attachProcess = (proc: SensorProcessLike): void => {

@@ -2,17 +2,28 @@ export interface OskCandidate {
   binary: string;
   archPackage: string;
   debianPackage: string;
+  fedoraPackage?: string;
 }
 
 /**
  * Well-known Wayland on-screen keyboards checked in order.
  */
 export const OSK_CANDIDATES: readonly OskCandidate[] = [
-  { binary: 'wvkbd-mobintl', archPackage: 'wvkbd', debianPackage: 'wvkbd' },
-  { binary: 'wvkbd', archPackage: 'wvkbd', debianPackage: 'wvkbd' },
-  { binary: 'squeekboard', archPackage: 'squeekboard', debianPackage: 'squeekboard' },
-  { binary: 'maliit-keyboard', archPackage: 'maliit-keyboard', debianPackage: 'maliit-keyboard' },
-  { binary: 'onboard', archPackage: 'onboard', debianPackage: 'onboard' },
+  { binary: 'wvkbd-mobintl', archPackage: 'wvkbd', debianPackage: 'wvkbd', fedoraPackage: 'wvkbd' },
+  { binary: 'wvkbd', archPackage: 'wvkbd', debianPackage: 'wvkbd', fedoraPackage: 'wvkbd' },
+  {
+    binary: 'squeekboard',
+    archPackage: 'squeekboard',
+    debianPackage: 'squeekboard',
+    fedoraPackage: 'squeekboard',
+  },
+  {
+    binary: 'maliit-keyboard',
+    archPackage: 'maliit-keyboard',
+    debianPackage: 'maliit-keyboard',
+    fedoraPackage: 'maliit-keyboard',
+  },
+  { binary: 'onboard', archPackage: 'onboard', debianPackage: 'onboard', fedoraPackage: 'onboard' },
 ];
 
 export interface OskDetectionResult {
@@ -75,7 +86,8 @@ export function buildOskInstallCommand(
       return { command: 'sudo', args, display: `sudo ${args.join(' ')}` };
     }
     case 'dnf': {
-      const args = ['dnf', 'install', candidate.debianPackage];
+      const pkg = candidate.fedoraPackage ?? candidate.debianPackage;
+      const args = ['dnf', 'install', pkg];
       return { command: 'sudo', args, display: `sudo ${args.join(' ')}` };
     }
   }

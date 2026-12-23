@@ -1,18 +1,21 @@
 import { spawnSync } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 
-const OSK_CANDIDATES = [
-  { binary: 'wvkbd-mobintl', archPackage: 'wvkbd', debianPackage: 'wvkbd' },
-  { binary: 'wvkbd', archPackage: 'wvkbd', debianPackage: 'wvkbd' },
-  { binary: 'squeekboard', archPackage: 'squeekboard', debianPackage: 'squeekboard' },
-  { binary: 'maliit-keyboard', archPackage: 'maliit-keyboard', debianPackage: 'maliit-keyboard' },
-  { binary: 'onboard', archPackage: 'onboard', debianPackage: 'onboard' },
-];
-
 function hasCommand(cmd) {
-  const result = spawnSync('which', [cmd], { stdio: 'ignore' });
-  return result.status === 0;
+  const pathEnv = process.env.PATH ?? '';
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    try {
+      accessSync(join(dir, cmd), constants.X_OK);
+      return true;
+    } catch {
+      // Not found or not executable in this PATH entry.
+    }
+  }
+  return false;
 }
 
 function detectPackageManager() {
@@ -22,14 +25,13 @@ function detectPackageManager() {
   return null;
 }
 
-function buildInstallArgs(manager, candidate) {
-  if (manager === 'pacman') {
-    return ['pacman', '-S', candidate.archPackage];
+async function loadOskHelpers() {
+  try {
+    return await import('../dist/osk.js');
+  } catch {
+    // Package may not be built yet (e.g. fresh clone before `npm run build`).
+    return null;
   }
-  if (manager === 'apt') {
-    return ['apt', 'install', candidate.debianPackage];
-  }
-  return ['dnf', 'install', candidate.debianPackage];
 }
 
 async function main() {
@@ -38,29 +40,33 @@ async function main() {
     return;
   }
 
-  for (const candidate of OSK_CANDIDATES) {
-    if (hasCommand(candidate.binary)) {
-      console.log(`[shoji-wm-rotate] OSK detected: ${candidate.binary}`);
-      return;
-    }
+  const osk = await loadOskHelpers();
+  if (!osk) {
+    return;
+  }
+
+  const { OSK_CANDIDATES, detectInstalledOsk, buildOskInstallCommand } = osk;
+  const detection = detectInstalledOsk(OSK_CANDIDATES, hasCommand);
+  if (detection.installed) {
+    console.log(`[shoji-wm-rotate] OSK detected: ${detection.foundBinary}`);
+    return;
   }
 
   const manager = detectPackageManager();
   const preferred = OSK_CANDIDATES[0];
 
-  if (!manager) {
+  if (!manager || !preferred) {
     console.log(
       '[shoji-wm-rotate] No on-screen keyboard (OSK) found. Install wvkbd, squeekboard, or maliit-keyboard if you use touch/tablet mode.',
     );
     return;
   }
 
-  const installArgs = buildInstallArgs(manager, preferred);
-  const displayCmd = `sudo ${installArgs.join(' ')}`;
+  const installCmd = buildOskInstallCommand(manager, preferred);
 
   if (!stdin.isTTY || !stdout.isTTY) {
     console.log(
-      `[shoji-wm-rotate] No on-screen keyboard (OSK) found. To install one later, run: ${displayCmd}`,
+      `[shoji-wm-rotate] No on-screen keyboard (OSK) found. To install one later, run: ${installCmd.display}`,
     );
     return;
   }
@@ -68,18 +74,20 @@ async function main() {
   const rl = createInterface({ input: stdin, output: stdout });
   try {
     const answer = await rl.question(
-      `[shoji-wm-rotate] On-screen keyboard (OSK) not found. Install "${preferred.archPackage}" now (${displayCmd})? [y/N]: `,
+      `[shoji-wm-rotate] On-screen keyboard (OSK) not found. Install "${preferred.archPackage}" now (${installCmd.display})? [y/N]: `,
     );
     const normalized = answer.trim().toLowerCase();
     if (normalized === 'y' || normalized === 'yes') {
-      const result = spawnSync('sudo', installArgs, { stdio: 'inherit' });
+      const result = spawnSync(installCmd.command, installCmd.args, { stdio: 'inherit' });
       if (result.status !== 0) {
         console.warn(
           `[shoji-wm-rotate] OSK install exited with status ${String(result.status)}. Continuing without OSK.`,
         );
       }
     } else {
-      console.log(`[shoji-wm-rotate] Skipped OSK install. You can install it later with: ${displayCmd}`);
+      console.log(
+        `[shoji-wm-rotate] Skipped OSK install. You can install it later with: ${installCmd.display}`,
+      );
     }
   } finally {
     rl.close();

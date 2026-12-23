@@ -6,11 +6,12 @@ Non-destructive display rotation extension for **ShojiWM**.
 
 ## Features
 
-- Safe rotation state management (`setAngle`, `rotateClockwise`, `rotateCounterClockwise`, `getState`).
+- Safe rotation state management (`setAngle`, `rotateClockwise`, `rotateCounterClockwise`, `getState`, `setLocked`, `isLocked`).
+- Serializes concurrent async rotation calls and enforces an optional auto-rotation cooldown (default `700ms`).
 - Deduplicates consecutive identical angles so `applyTransform` is not called redundantly.
-- Keeps state consistent if `applyTransform` throws or rejects.
-- Strict TypeScript types and ESM exports (`shoji-wm-rotate` and `shoji-wm-rotate/sensor`).
-- Optional, opt-in `monitor-sensor` stdout helper isolated in `src/sensor.ts` with graceful missing-binary handling.
+- Keeps state consistent (rolls back to previous angle) and invokes `onError` if `applyTransform` throws or rejects.
+- Strict TypeScript types and ESM exports (`shoji-wm-rotate`, `shoji-wm-rotate/sensor`, `shoji-wm-rotate/touch`, `shoji-wm-rotate/osk`).
+- Optional `monitor-sensor` stdout helper and pure `DevicePoseDetector` isolated in `src/sensor.ts` with graceful missing-binary handling.
 
 ## Installation
 
@@ -82,12 +83,18 @@ Options:
 - `outputName`: Name of the Wayland output (e.g. `'eDP-1'`).
 - `applyTransform(outputName, transform)`: Callback invoked when the rotation angle changes (`transform` is `'normal' | '90' | '180' | '270'`).
 - `initialAngle` (optional): Initial angle (`0 | 90 | 180 | 270`, defaults to `0`).
+- `initialLocked` (optional): Initial manual lock state (`boolean`, defaults to `false`).
+- `cooldownMs` (optional): Minimum interval in milliseconds between consecutive `source: 'auto'` rotations (defaults to `700`).
+- `now` (optional): Clock function returning milliseconds for cooldown checks (defaults to `Date.now`).
+- `onError` (optional): Callback `(error, context)` invoked when `applyTransform` throws or rejects before the error is re-thrown.
 
 Returned methods:
-- `setAngle(angle)`: Applies the given angle if it differs from the current angle. Resolves to `true` when applied, or `false` if skipped as a duplicate.
-- `rotateClockwise()`: Advances angle by `+90 mod 360`.
-- `rotateCounterClockwise()`: Advances angle by `+270 mod 360`.
+- `setAngle(angle, options?)`: Applies the given angle if it differs from the current angle. `options.source` is `'manual'` (default) or `'auto'`. When locked or within cooldown, `'auto'` calls return `false` without invoking `applyTransform`.
+- `rotateClockwise()`: Advances angle by `+90 mod 360` (manual, serialized).
+- `rotateCounterClockwise()`: Advances angle by `+270 mod 360` (manual, serialized).
 - `getState()`: Returns `{ angle, transform, isPortrait }`.
+- `setLocked(locked)`: Enables or disables manual lock (`lockedByUser`).
+- `isLocked()`: Returns the current manual lock state.
 
 #### `ANGLE_TO_TRANSFORM`
 
@@ -99,7 +106,7 @@ Accelerometer auto-rotation is **disabled by default** and isolated in `shoji-wm
 
 ```ts
 import { createDisplayRotateExtension } from 'shoji-wm-rotate';
-import { startMonitorSensor } from 'shoji-wm-rotate/sensor';
+import { DevicePoseDetector, startMonitorSensor } from 'shoji-wm-rotate/sensor';
 
 const rotate = createDisplayRotateExtension({
   outputName: 'eDP-1',
@@ -108,20 +115,41 @@ const rotate = createDisplayRotateExtension({
 
 const sensor = startMonitorSensor({
   onAngle: (angle) => {
-    void rotate.setAngle(angle);
+    void rotate.setAngle(angle, { source: 'auto' });
   },
   onMissing: () => {
     console.warn('monitor-sensor not available; auto-rotation disabled.');
   },
 });
 
+// Pure beta/gamma orientation detector with deadzone, hysteresis, and confirmSamples:
+const pose = new DevicePoseDetector({
+  flatDeadzoneDeg: 15,
+  hysteresisDeg: 10,
+  confirmSamples: 3,
+});
+const nextAngle = pose.detect({ beta: 10, gamma: 60 });
+
 // Later, on teardown:
 sensor.stop();
 ```
 
-## Touchscreen (`wl_touch`) Note
+## Touchscreen Calibration Helper (`shoji-wm-rotate/touch`)
 
 This extension only manages and reports the logical output `transform` (`'normal' | '90' | '180' | '270'`). Correct touchscreen (`wl_touch`), tablet, and pointer coordinate mapping under rotated outputs depends on the compositor (ShojiWM) applying the output `transform` to input coordinate transforms natively.
+
+For environments that need `LIBINPUT_CALIBRATION_MATRIX` values, `shoji-wm-rotate/touch` exports `ANGLE_TO_CALIBRATION_MATRIX`, `getTouchCalibrationMatrix(angle)`, and `transformTouchPoint(u, v, angle)` (which throws `RangeError` for non-finite coordinates).
+
+## On-Screen Keyboard Helper (`shoji-wm-rotate/osk`)
+
+`shoji-wm-rotate/osk` exports `OSK_CANDIDATES`, `detectInstalledOsk`, and `buildOskInstallCommand` (`pacman`, `apt`, `dnf`).
+
+During `npm install`, `postinstall` runs `scripts/check-osk.mjs` to check for installed Wayland OSKs using `PATH` lookup (reusing `dist/osk.js` when built). It skips automatically when `CI` is set, when stdout/stdin is non-interactive, or when `SHOJI_ROTATE_SKIP_OSK_CHECK=1`.
+
+```bash
+SHOJI_ROTATE_SKIP_OSK_CHECK=1 npm install
+npm run check:osk
+```
 
 ## Development
 

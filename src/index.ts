@@ -1,24 +1,38 @@
 import {
   ANGLE_TO_TRANSFORM,
   type ApplyTransformFn,
+  type CalibrationMatrix,
+  type CalibrationMatrixHandler,
   type DisplayRotateExtension,
+  type RotateErrorContext,
+  type RotateErrorHandler,
   type RotateExtensionOptions,
   type RotateState,
   type RotationAngle,
+  type RotationSource,
+  type SetAngleOptions,
   type WaylandTransform,
 } from './types.js';
+import { getTouchCalibrationMatrix } from './touch.js';
 
 export {
   ANGLE_TO_TRANSFORM,
   type ApplyTransformFn,
+  type CalibrationMatrix,
+  type CalibrationMatrixHandler,
   type DisplayRotateExtension,
+  type RotateErrorContext,
+  type RotateErrorHandler,
   type RotateExtensionOptions,
   type RotateState,
   type RotationAngle,
+  type RotationSource,
+  type SetAngleOptions,
   type WaylandTransform,
 };
 
 const VALID_ANGLES: ReadonlySet<number> = new Set([0, 90, 180, 270]);
+const DEFAULT_COOLDOWN_MS = 700;
 
 function assertValidAngle(angle: number): asserts angle is RotationAngle {
   if (!VALID_ANGLES.has(angle)) {
@@ -45,7 +59,16 @@ function createState(angle: RotationAngle): RotateState {
 export function createDisplayRotateExtension(
   options: RotateExtensionOptions,
 ): DisplayRotateExtension {
-  const { outputName, applyTransform, initialAngle = 0 } = options;
+  const {
+    outputName,
+    applyTransform,
+    initialAngle = 0,
+    initialLocked = false,
+    cooldownMs = DEFAULT_COOLDOWN_MS,
+    now = Date.now,
+    onError,
+    onCalibrationMatrix,
+  } = options;
 
   if (typeof outputName !== 'string' || outputName.trim().length === 0) {
     throw new TypeError('outputName must be a non-empty string.');
@@ -55,33 +78,99 @@ export function createDisplayRotateExtension(
     throw new TypeError('applyTransform must be a function.');
   }
 
+  if (!Number.isFinite(cooldownMs) || cooldownMs < 0) {
+    throw new RangeError('cooldownMs must be a non-negative finite number.');
+  }
+
   assertValidAngle(initialAngle);
 
   let currentAngle: RotationAngle = initialAngle;
+  let lockedByUser: boolean = Boolean(initialLocked);
+  let lastAutoApplyAt: number | null = null;
+  let queue: Promise<void> = Promise.resolve();
 
-  async function setAngle(angle: RotationAngle): Promise<boolean> {
+  function enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const result = queue.then(task, task);
+    queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  async function applyAngleInternal(
+    angle: RotationAngle,
+    source: RotationSource,
+  ): Promise<boolean> {
     assertValidAngle(angle);
+
+    if (source === 'auto') {
+      if (lockedByUser) {
+        return false;
+      }
+      const timestamp = now();
+      if (lastAutoApplyAt !== null && timestamp - lastAutoApplyAt < cooldownMs) {
+        return false;
+      }
+    }
 
     if (angle === currentAngle) {
       return false;
     }
 
+    const previousAngle = currentAngle;
     const transform = ANGLE_TO_TRANSFORM[angle];
-    await applyTransform(outputName, transform);
+
+    try {
+      await applyTransform(outputName, transform);
+    } catch (error) {
+      currentAngle = previousAngle;
+      onError?.(error, {
+        outputName,
+        angle,
+        previousAngle,
+        transform,
+        source,
+      });
+      throw error;
+    }
+
     currentAngle = angle;
+    if (source === 'auto') {
+      lastAutoApplyAt = now();
+    }
+    if (onCalibrationMatrix) {
+      await onCalibrationMatrix(outputName, getTouchCalibrationMatrix(angle), angle);
+    }
     return true;
   }
 
+  function setAngle(
+    angle: RotationAngle,
+    angleOptions?: SetAngleOptions,
+  ): Promise<boolean> {
+    const source: RotationSource = angleOptions?.source ?? 'manual';
+    return enqueue(() => applyAngleInternal(angle, source));
+  }
+
   function rotateClockwise(): Promise<boolean> {
-    return setAngle(advanceAngle(currentAngle, 90));
+    return enqueue(() => applyAngleInternal(advanceAngle(currentAngle, 90), 'manual'));
   }
 
   function rotateCounterClockwise(): Promise<boolean> {
-    return setAngle(advanceAngle(currentAngle, 270));
+    return enqueue(() => applyAngleInternal(advanceAngle(currentAngle, 270), 'manual'));
   }
 
   function getState(): RotateState {
     return createState(currentAngle);
+  }
+
+  function setLocked(locked: boolean): void {
+    lockedByUser = Boolean(locked);
+  }
+
+  function isLocked(): boolean {
+    return lockedByUser;
   }
 
   return {
@@ -89,5 +178,7 @@ export function createDisplayRotateExtension(
     rotateClockwise,
     rotateCounterClockwise,
     getState,
+    setLocked,
+    isLocked,
   };
 }

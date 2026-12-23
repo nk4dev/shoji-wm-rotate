@@ -7,12 +7,15 @@ import {
   type WaylandTransform,
 } from '../dist/index.js';
 import {
+  DevicePoseDetector,
   parseMonitorSensorLine,
   startMonitorSensor,
   type SensorProcessLike,
 } from '../dist/sensor.js';
 import {
   ANGLE_TO_CALIBRATION_MATRIX,
+  formatLibinputCalibrationMatrix,
+  generateTouchUdevRule,
   getTouchCalibrationMatrix,
   transformTouchPoint,
 } from '../dist/touch.js';
@@ -205,6 +208,145 @@ describe('createDisplayRotateExtension', () => {
       () => ext.setAngle(45 as RotationAngle),
       RangeError,
     );
+
+    assert.throws(
+      () =>
+        createDisplayRotateExtension({
+          outputName: '   ',
+          applyTransform: () => {},
+        }),
+      TypeError,
+    );
+
+    assert.throws(
+      () =>
+        createDisplayRotateExtension({
+          outputName: 'eDP-1',
+          cooldownMs: -1,
+          applyTransform: () => {},
+        }),
+      RangeError,
+    );
+  });
+
+  it('serializes concurrent setAngle and rotateClockwise calls', async () => {
+    const order: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+
+    const ext = createDisplayRotateExtension({
+      outputName: 'eDP-1',
+      applyTransform: async (_output, transform) => {
+        order.push(`start:${transform}`);
+        if (transform === '90') {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        order.push(`end:${transform}`);
+      },
+    });
+
+    const p1 = ext.rotateClockwise(); // 0 -> 90
+    const p2 = ext.rotateClockwise(); // queued: 90 -> 180
+
+    // Let microtask start p1
+    await Promise.resolve();
+    releaseFirst?.();
+
+    assert.deepEqual(await Promise.all([p1, p2]), [true, true]);
+    assert.deepEqual(order, ['start:90', 'end:90', 'start:180', 'end:180']);
+    assert.equal(ext.getState().angle, 180);
+  });
+
+  it('blocks auto rotation when manually locked while allowing manual rotation', async () => {
+    const calls: CallRecord[] = [];
+    const ext = createDisplayRotateExtension({
+      outputName: 'eDP-1',
+      initialLocked: true,
+      applyTransform: (outputName, transform) => {
+        calls.push({ outputName, transform });
+      },
+    });
+
+    assert.equal(ext.isLocked(), true);
+    assert.equal(await ext.setAngle(90, { source: 'auto' }), false);
+    assert.equal(ext.getState().angle, 0);
+    assert.equal(calls.length, 0);
+
+    // Manual rotation still works while locked.
+    assert.equal(await ext.setAngle(180, { source: 'manual' }), true);
+    assert.equal(ext.getState().angle, 180);
+
+    ext.setLocked(false);
+    assert.equal(ext.isLocked(), false);
+    assert.equal(await ext.setAngle(270, { source: 'auto' }), true);
+    assert.equal(ext.getState().angle, 270);
+  });
+
+  it('enforces default 700ms cooldown for consecutive auto rotations', async () => {
+    let clock = 1000;
+    const ext = createDisplayRotateExtension({
+      outputName: 'eDP-1',
+      now: () => clock,
+      applyTransform: () => {},
+    });
+
+    assert.equal(await ext.setAngle(90, { source: 'auto' }), true);
+    clock += 699;
+    assert.equal(await ext.setAngle(270, { source: 'auto' }), false);
+    assert.equal(ext.getState().angle, 90);
+
+    clock += 1;
+    assert.equal(await ext.setAngle(270, { source: 'auto' }), true);
+    assert.equal(ext.getState().angle, 270);
+  });
+
+  it('invokes onError and preserves previous angle when applyTransform fails', async () => {
+    const reported: Array<{ message: string; previousAngle: RotationAngle; angle: RotationAngle }> = [];
+    const ext = createDisplayRotateExtension({
+      outputName: 'eDP-1',
+      initialAngle: 90,
+      applyTransform: async () => {
+        throw new Error('backend failed');
+      },
+      onError: (err, ctx) => {
+        reported.push({
+          message: err instanceof Error ? err.message : String(err),
+          previousAngle: ctx.previousAngle,
+          angle: ctx.angle,
+        });
+      },
+    });
+
+    await assert.rejects(() => ext.setAngle(270, { source: 'auto' }), /backend failed/);
+    assert.equal(ext.getState().angle, 90);
+    assert.deepEqual(reported, [
+      { message: 'backend failed', previousAngle: 90, angle: 270 },
+    ]);
+  });
+
+  it('invokes onCalibrationMatrix after successful rotation', async () => {
+    const matrices: Array<{
+      outputName: string;
+      matrix: [number, number, number, number, number, number];
+      angle: RotationAngle;
+    }> = [];
+    const ext = createDisplayRotateExtension({
+      outputName: 'eDP-1',
+      applyTransform: () => {},
+      onCalibrationMatrix: (outputName, matrix, angle) => {
+        matrices.push({ outputName, matrix, angle });
+      },
+    });
+
+    await ext.setAngle(90);
+    await ext.setAngle(90); // duplicate: should not re-emit
+    await ext.setAngle(270);
+
+    assert.deepEqual(matrices, [
+      { outputName: 'eDP-1', matrix: [0, -1, 1, 1, 0, 0], angle: 90 },
+      { outputName: 'eDP-1', matrix: [0, 1, 0, -1, 0, 1], angle: 270 },
+    ]);
   });
 });
 
@@ -284,6 +426,123 @@ describe('sensor helper', () => {
     assert.equal(missingCalled, true);
     assert.equal(handle.isRunning(), false);
   });
+
+  it('decodes Uint8Array chunks, flushes trailing line on close, and reports non-zero exit', () => {
+    const angles: RotationAngle[] = [];
+    const errors: Error[] = [];
+    let dataHandler: ((chunk: string | Uint8Array) => void) | undefined;
+    let closeHandler: ((code: number | null) => void) | undefined;
+
+    const fakeProc: SensorProcessLike = {
+      stdout: {
+        on(_event, listener) {
+          dataHandler = listener;
+        },
+        off() {
+          dataHandler = undefined;
+        },
+      },
+      on(event, listener) {
+        if (event === 'close') {
+          closeHandler = listener as (code: number | null) => void;
+        }
+      },
+      off() {},
+      kill() {},
+    };
+
+    const encoder = new TextEncoder();
+    const handle = startMonitorSensor({
+      onAngle: (angle) => angles.push(angle),
+      onError: (error) => errors.push(error),
+      spawn: () => fakeProc,
+    });
+
+    dataHandler?.(encoder.encode('Accelerometer orientation changed: right-up'));
+    closeHandler?.(1);
+
+    assert.deepEqual(angles, [90]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!.message, /exited with code 1/);
+    assert.equal(handle.isRunning(), false);
+    handle.stop(); // idempotent after close
+  });
+
+  it('forwards non-ENOENT process errors and synchronous spawn failures to onError', () => {
+    const errors: Error[] = [];
+    let errorHandler: ((err: Error & { code?: string }) => void) | undefined;
+
+    const fakeProc: SensorProcessLike = {
+      on(event, listener) {
+        if (event === 'error') {
+          errorHandler = listener as (err: Error & { code?: string }) => void;
+        }
+      },
+      kill() {},
+    };
+
+    const handle = startMonitorSensor({
+      onAngle: () => {},
+      onError: (err) => errors.push(err),
+      spawn: () => fakeProc,
+    });
+
+    errorHandler?.(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0]!.message, 'permission denied');
+    assert.equal(handle.isRunning(), false);
+
+    const syncHandle = startMonitorSensor({
+      onAngle: () => {},
+      onError: (err) => errors.push(err),
+      spawn: () => {
+        throw new Error('sync spawn failure');
+      },
+    });
+    assert.equal(errors.length, 2);
+    assert.equal(errors[1]!.message, 'sync spawn failure');
+    assert.equal(syncHandle.isRunning(), false);
+  });
+});
+
+describe('DevicePoseDetector', () => {
+  it('ignores null/NaN samples and flat/face-down deadzone', () => {
+    const detector = new DevicePoseDetector({ confirmSamples: 1, flatDeadzoneDeg: 15 });
+    assert.equal(detector.detect({ beta: null, gamma: 60 }), null);
+    assert.equal(detector.detect({ beta: Number.NaN, gamma: 60 }), null);
+    assert.equal(detector.detect({ beta: 5, gamma: -10 }), null);
+    assert.equal(detector.getCurrentAngle(), 0);
+  });
+
+  it('requires confirmSamples and applies hysteresis for portrait/landscape switches', () => {
+    const detector = new DevicePoseDetector({
+      initialAngle: 0,
+      flatDeadzoneDeg: 15,
+      hysteresisDeg: 10,
+      confirmSamples: 2,
+    });
+
+    // Near boundary (|gamma|-|beta| = 5 < hysteresis 10): ignored.
+    assert.equal(detector.detect({ beta: 40, gamma: 45 }), null);
+    // Strong right tilt: needs 2 consecutive samples.
+    assert.equal(detector.detect({ beta: 10, gamma: 60 }), null);
+    assert.equal(detector.detect({ beta: 10, gamma: 60 }), 90);
+    assert.equal(detector.getCurrentAngle(), 90);
+
+    // Upside-down portrait / inverted gamma.
+    assert.equal(detector.detect({ beta: 10, gamma: -60 }), null);
+    assert.equal(detector.detect({ beta: 10, gamma: -60 }), 270);
+
+    // Upside-down landscape (180).
+    assert.equal(detector.detect({ beta: -70, gamma: 0 }), null);
+    assert.equal(detector.detect({ beta: -70, gamma: 0 }), 180);
+  });
+
+  it('supports invertGamma option', () => {
+    const detector = new DevicePoseDetector({ confirmSamples: 1, invertGamma: true });
+    assert.equal(detector.detect({ beta: 0, gamma: 60 }), 270);
+    assert.equal(detector.detect({ beta: 0, gamma: -60 }), 90);
+  });
 });
 
 describe('touch helper', () => {
@@ -306,6 +565,31 @@ describe('touch helper', () => {
     assert.deepEqual(transformTouchPoint(1, 0, 270), { x: 0, y: 0 });
     assert.deepEqual(transformTouchPoint(0, 0, 270), { x: 0, y: 1 });
   });
+
+  it('rejects non-finite touch coordinates', () => {
+    assert.throws(() => transformTouchPoint(Number.NaN, 0, 0), RangeError);
+    assert.throws(() => transformTouchPoint(0, Number.POSITIVE_INFINITY, 90), RangeError);
+  });
+
+  it('formats LIBINPUT_CALIBRATION_MATRIX and generates udev rules', () => {
+    assert.equal(formatLibinputCalibrationMatrix(0), '1 0 0 0 1 0');
+    assert.equal(formatLibinputCalibrationMatrix(90), '0 -1 1 1 0 0');
+    assert.equal(formatLibinputCalibrationMatrix(180), '-1 0 1 0 -1 1');
+    assert.equal(formatLibinputCalibrationMatrix(270), '0 1 0 -1 0 1');
+
+    assert.equal(
+      generateTouchUdevRule({ deviceName: 'ELAN9008:00 04F3:2C82', angle: 90 }),
+      'ACTION=="add|change", ATTRS{name}=="ELAN9008:00 04F3:2C82", ENV{LIBINPUT_CALIBRATION_MATRIX}="0 -1 1 1 0 0"',
+    );
+    assert.throws(
+      () => generateTouchUdevRule({ deviceName: '   ', angle: 0 }),
+      TypeError,
+    );
+    assert.throws(
+      () => generateTouchUdevRule({ deviceName: 'bad"name', angle: 0 }),
+      RangeError,
+    );
+  });
 });
 
 describe('OSK helper', () => {
@@ -324,5 +608,24 @@ describe('OSK helper', () => {
     assert.equal(buildOskInstallCommand('pacman').display, 'sudo pacman -S wvkbd');
     assert.equal(buildOskInstallCommand('apt').display, 'sudo apt install wvkbd');
     assert.equal(buildOskInstallCommand('dnf').display, 'sudo dnf install wvkbd');
+    assert.equal(
+      buildOskInstallCommand('dnf', {
+        binary: 'custom-osk',
+        archPackage: 'custom-arch',
+        debianPackage: 'custom-deb',
+        fedoraPackage: 'custom-fedora',
+      }).display,
+      'sudo dnf install custom-fedora',
+    );
+  });
+
+  it('returns the first matching OSK candidate in priority order', () => {
+    assert.deepEqual(
+      detectInstalledOsk(
+        OSK_CANDIDATES,
+        (bin) => bin === 'onboard' || bin === 'wvkbd',
+      ),
+      { installed: true, foundBinary: 'wvkbd' },
+    );
   });
 });
