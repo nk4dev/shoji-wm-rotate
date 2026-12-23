@@ -13,11 +13,31 @@ Non-destructive display rotation extension for **ShojiWM**.
 - Strict TypeScript types and ESM exports (`shoji-wm-rotate`, `shoji-wm-rotate/sensor`, `shoji-wm-rotate/touch`, `shoji-wm-rotate/osk`).
 - Optional `monitor-sensor` stdout helper and pure `DevicePoseDetector` isolated in `src/sensor.ts` with graceful missing-binary handling.
 
-## Installation
+## Installation (Local / Debug)
+
+This package is **not yet published to npm**. Install it from a local clone for development and debugging:
 
 ```bash
-npm install shoji-wm-rotate
+git clone https://github.com/nk4dev/shoji-wm-rotate.git
+cd shoji-wm-rotate
+npm run build
 ```
+
+Then install it into your ShojiWM config directory (e.g. `~/.config/shojiwm`) from the local path:
+
+```bash
+cd ~/.config/shojiwm
+SHOJI_ROTATE_SKIP_OSK_CHECK=1 npm install /path/to/shoji-wm-rotate
+```
+
+Or copy the built package directly to your local `node_modules` directory:
+
+```bash
+mkdir -p ~/.local/lib/node_modules/shoji-wm-rotate
+cp -r dist scripts package.json README.md LICENSE ~/.local/lib/node_modules/shoji-wm-rotate/
+```
+
+When you update the source code, rebuild with `npm run build` and re-copy or reinstall.
 
 ## Usage with ShojiWM
 
