@@ -68,6 +68,7 @@ export function createDisplayRotateExtension(
     now = Date.now,
     onError,
     onCalibrationMatrix,
+    calibrationAdjustment,
   } = options;
 
   if (typeof outputName !== 'string' || outputName.trim().length === 0) {
@@ -140,7 +141,11 @@ export function createDisplayRotateExtension(
       lastAutoApplyAt = now();
     }
     if (onCalibrationMatrix) {
-      await onCalibrationMatrix(outputName, getTouchCalibrationMatrix(angle), angle);
+      await onCalibrationMatrix(
+        outputName,
+        getTouchCalibrationMatrix(angle, calibrationAdjustment),
+        angle,
+      );
     }
     return true;
   }
