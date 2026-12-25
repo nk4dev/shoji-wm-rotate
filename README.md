@@ -175,6 +175,41 @@ npm run verify:touch -- --tablet-mode
 npm run verify:touch -- --install-tools --tablet-mode
 ```
 
+### Swipe Direction Normalization (`naturalSwipe` / Axis Inversion)
+
+To fix inverted swipe directions on Linux touchscreens/touchpads (or rotate swipe deltas with the display), use `normalizeTouchSwipe` from `shoji-wm-rotate/touch`:
+
+```ts
+// ~/.config/shojiwm/src/my-config.ts
+export const MY_CONFIG = {
+  // ...
+  touch: {
+    naturalSwipe: true, // Invert both axes so swipe matches finger direction
+    invertHorizontal: undefined as boolean | undefined,
+    invertVertical: undefined as boolean | undefined,
+    rotateSwipeWithDisplay: false,
+  },
+} as const;
+```
+
+Then wire it into `COMPOSITOR.event.onGestureSwipe` in `~/.config/shojiwm/src/index.tsx`:
+
+```ts
+import { normalizeTouchSwipe } from '../node_modules/shoji-wm-rotate/dist/touch.js';
+
+COMPOSITOR.event.onGestureSwipe((event) => {
+  const normalized = normalizeTouchSwipe(event, {
+    naturalSwipe: MY_CONFIG.touch.naturalSwipe,
+    invertHorizontal: MY_CONFIG.touch.invertHorizontal,
+    invertVertical: MY_CONFIG.touch.invertVertical,
+    angle: MY_CONFIG.touch.rotateSwipeWithDisplay
+      ? MAIN_DISPLAY_ROTATE.getState().angle
+      : 0,
+  });
+  HYBRID_WINDOW_MANAGER.onGestureSwipe(normalized);
+});
+```
+
 See [docs/verification-checklist.md](docs/verification-checklist.md) for the full hardware verification checklist.
 
 ## On-Screen Keyboard Helper (`shoji-wm-rotate/osk`)
