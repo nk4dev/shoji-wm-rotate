@@ -497,6 +497,14 @@ async function main() {
       const content = touch.buildTouchUdevRulesFile({ deviceNames: names, angle: raw });
       const rulesPath = '/run/udev/rules.d/99-shoji-rotate-touch.rules';
       console.log(`[verify] Applying udev calibration rules for ${raw}° to ${rulesPath}...`);
+      const mkdirRes = spawnSync('sudo', ['mkdir', '-p', '/run/udev/rules.d'], {
+        stdio: 'inherit',
+      });
+      if (mkdirRes.status !== 0) {
+        console.error('[verify] Failed to create /run/udev/rules.d.');
+        process.exitCode = 1;
+        return;
+      }
       const res = spawnSync('sudo', ['tee', rulesPath], {
         input: content,
         stdio: ['pipe', 'ignore', 'inherit'],
