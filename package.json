@@ -34,8 +34,10 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test tests/rotate.test.ts",
     "check:osk": "node scripts/check-osk.mjs",
+    "debug:touch": "python3 scripts/debug-touch-visualizer.py",
     "verify:touch": "node scripts/verify-touch-rotation.mjs",
-    "postinstall": "node scripts/check-osk.mjs"
+    "setup:antiwebui-touch": "node scripts/setup-antiwebui-touch.mjs",
+    "postinstall": "node scripts/check-osk.mjs && node scripts/setup-antiwebui-touch.mjs --postinstall"
   },
   "repository": {
     "type": "git",

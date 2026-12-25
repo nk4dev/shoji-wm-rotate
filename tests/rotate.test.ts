@@ -3,6 +3,12 @@ import { describe, it } from 'node:test';
 import {
   ANGLE_TO_TRANSFORM,
   createDisplayRotateExtension,
+  createOutputTouchMapper,
+  getOutputTouchCalibrationMatrix,
+  mapTouchToOutput,
+  normalizeOutputTransform,
+  transformTouchForOutput,
+  type OutputTransformInput,
   type RotationAngle,
   type WaylandTransform,
 } from '../dist/index.js';
@@ -14,6 +20,8 @@ import {
 } from '../dist/sensor.js';
 import {
   ANGLE_TO_CALIBRATION_MATRIX,
+  applyTouchUdevCalibration,
+  buildTouchUdevRulesFile,
   formatLibinputCalibrationMatrix,
   generateTouchUdevRule,
   getTouchCalibrationMatrix,
@@ -603,6 +611,26 @@ describe('touch helper', () => {
       }),
       'ACTION=="add|change", ATTRS{name}=="ELAN9008:00 04F3:2C82", ENV{LIBINPUT_CALIBRATION_MATRIX}="1 0 0 0 1 0.02"',
     );
+
+    const fileContent = buildTouchUdevRulesFile({
+      deviceNames: ['ELAN9008:00 04F3:2C82', 'ELAN9008:00 04F3:2C82 Stylus'],
+      angle: 180,
+    });
+    assert.match(fileContent, /ELAN9008:00 04F3:2C82"/);
+    assert.match(fileContent, /ELAN9008:00 04F3:2C82 Stylus"/);
+    assert.match(fileContent, /-1 0 1 0 -1 1/);
+  });
+
+  it('applies udev calibration rules gracefully when permission fails', async () => {
+    const res = await applyTouchUdevCalibration({
+      deviceNames: ['ELAN9008:00 04F3:2C82'],
+      angle: 90,
+      writeRulesFile: () => {
+        throw new Error('EACCES: permission denied');
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? '', /EACCES/);
   });
 
   it('normalizes touch swipe deltas for naturalSwipe, per-axis inversion, and rotation', () => {
@@ -687,5 +715,186 @@ describe('OSK helper', () => {
       ),
       { installed: true, foundBinary: 'wvkbd' },
     );
+  });
+});
+
+function assertPointClose(
+  actual: { x: number; y: number },
+  expected: { x: number; y: number },
+  epsilon = 1e-12,
+): void {
+  assert.ok(
+    Math.abs(actual.x - expected.x) <= epsilon &&
+      Math.abs(actual.y - expected.y) <= epsilon,
+    `Expected (${expected.x}, ${expected.y}), received (${actual.x}, ${actual.y})`,
+  );
+}
+
+describe('output transform touch mapping (ShojiWM)', () => {
+  it('normalizes Wayland, ShojiWM, and Smithay transform aliases', () => {
+    const cases: Array<[OutputTransformInput, string]> = [
+      ['normal', 'normal'],
+      ['Normal', 'normal'],
+      ['90', '90'],
+      ['_90', '90'],
+      ['rotate-90', '90'],
+      ['180', '180'],
+      ['_180', '180'],
+      ['rotate-180', '180'],
+      ['270', '270'],
+      ['_270', '270'],
+      ['rotate-270', '270'],
+      ['flipped', 'flipped'],
+      ['Flipped', 'flipped'],
+      ['flipped-90', 'flipped-90'],
+      ['Flipped90', 'flipped-90'],
+      ['flipped-rotate-90', 'flipped-90'],
+      ['flipped-180', 'flipped-180'],
+      ['Flipped180', 'flipped-180'],
+      ['flipped-rotate-180', 'flipped-180'],
+      ['flipped-270', 'flipped-270'],
+      ['Flipped270', 'flipped-270'],
+      ['flipped-rotate-270', 'flipped-270'],
+    ];
+
+    for (const [input, expected] of cases) {
+      assert.equal(normalizeOutputTransform(input), expected);
+    }
+
+    assert.throws(
+      () => normalizeOutputTransform('invalid' as OutputTransformInput),
+      RangeError,
+    );
+  });
+
+  it('transforms normalized coordinates across all 8 Transform variants', () => {
+    const expectedByTransform: Array<{
+      transform: OutputTransformInput;
+      p00: { x: number; y: number };
+      p10: { x: number; y: number };
+      p28: { x: number; y: number };
+    }> = [
+      {
+        transform: 'Normal',
+        p00: { x: 0.0, y: 0.0 },
+        p10: { x: 1.0, y: 0.0 },
+        p28: { x: 0.2, y: 0.8 },
+      },
+      {
+        transform: '_90',
+        p00: { x: 0.0, y: 1.0 },
+        p10: { x: 0.0, y: 0.0 },
+        p28: { x: 0.8, y: 0.8 },
+      },
+      {
+        transform: '_180',
+        p00: { x: 1.0, y: 1.0 },
+        p10: { x: 0.0, y: 1.0 },
+        p28: { x: 0.8, y: 0.2 },
+      },
+      {
+        transform: '_270',
+        p00: { x: 1.0, y: 0.0 },
+        p10: { x: 1.0, y: 1.0 },
+        p28: { x: 0.2, y: 0.2 },
+      },
+      {
+        transform: 'Flipped',
+        p00: { x: 1.0, y: 0.0 },
+        p10: { x: 0.0, y: 0.0 },
+        p28: { x: 0.8, y: 0.8 },
+      },
+      {
+        transform: 'Flipped90',
+        p00: { x: 0.0, y: 0.0 },
+        p10: { x: 0.0, y: 1.0 },
+        p28: { x: 0.8, y: 0.2 },
+      },
+      {
+        transform: 'Flipped180',
+        p00: { x: 0.0, y: 1.0 },
+        p10: { x: 1.0, y: 1.0 },
+        p28: { x: 0.2, y: 0.2 },
+      },
+      {
+        transform: 'Flipped270',
+        p00: { x: 1.0, y: 1.0 },
+        p10: { x: 1.0, y: 0.0 },
+        p28: { x: 0.2, y: 0.8 },
+      },
+    ];
+
+    for (const tc of expectedByTransform) {
+      assertPointClose(transformTouchForOutput(0.0, 0.0, tc.transform), tc.p00);
+      assertPointClose(transformTouchForOutput(1.0, 0.0, tc.transform), tc.p10);
+      assertPointClose(transformTouchForOutput(0.2, 0.8, tc.transform), tc.p28);
+    }
+
+    assert.deepEqual(getOutputTouchCalibrationMatrix('rotate-90'), [0, 1, 0, -1, 0, 1]);
+    assert.throws(() => transformTouchForOutput(Number.NaN, 0, 'normal'), RangeError);
+  });
+
+  it('maps normalized touch coordinates to logical output geometry', () => {
+    const mapped = mapTouchToOutput(1.0, 0.0, {
+      transform: 'rotate-90',
+      width: 1080,
+      height: 1920,
+      x: 1920,
+      y: 0,
+    });
+    assert.equal(mapped.transform, '90');
+    assert.equal(mapped.normalizedX, 0);
+    assert.equal(mapped.normalizedY, 0);
+    assert.equal(mapped.x, 1920);
+    assert.equal(mapped.y, 0);
+
+    const clamped = mapTouchToOutput(-0.25, 1.5, {
+      transform: 'normal',
+      width: 1920,
+      height: 1080,
+      clampNormalized: true,
+    });
+    assert.equal(clamped.x, 0);
+    assert.equal(clamped.y, 1080);
+
+    assert.throws(
+      () => mapTouchToOutput(0.5, 0.5, { transform: 'normal', width: -1, height: 1080 }),
+      RangeError,
+    );
+  });
+
+  it('tracks dynamic output rotations and bound touch devices', () => {
+    const mapper = createOutputTouchMapper();
+    mapper.setOutput('eDP-1', {
+      transform: 'normal',
+      width: 1920,
+      height: 1080,
+    });
+    mapper.bindDevice('ELAN9008:00 04F3:2C82', 'eDP-1');
+
+    const before = mapper.mapForDevice('ELAN9008:00 04F3:2C82', 1.0, 0.0);
+    assert.equal(before.outputName, 'eDP-1');
+    assert.equal(before.x, 1920);
+    assert.equal(before.y, 0);
+
+    // Rotate output dynamically (e.g. via wlr-randr or compositor config)
+    mapper.setOutput('eDP-1', {
+      transform: '_90',
+      width: 1080,
+      height: 1920,
+    });
+    const after = mapper.mapForDevice('ELAN9008:00 04F3:2C82', 1.0, 0.0);
+    assert.equal(after.transform, '90');
+    assert.equal(after.x, 0);
+    assert.equal(after.y, 0);
+
+    mapper.setOutputTransform('eDP-1', 'rotate-180');
+    const flipped180 = mapper.mapForOutput('eDP-1', 0.0, 0.0);
+    assert.equal(flipped180.transform, '180');
+    assert.equal(flipped180.x, 1080);
+    assert.equal(flipped180.y, 1920);
+
+    assert.throws(() => mapper.mapForDevice('unknown-device', 0, 0), RangeError);
+    assert.throws(() => mapper.setOutputTransform('HDMI-A-1', '90'), RangeError);
   });
 });

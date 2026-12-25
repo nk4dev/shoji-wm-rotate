@@ -210,6 +210,15 @@ COMPOSITOR.event.onGestureSwipe((event) => {
 });
 ```
 
+### AntiWebUI / `shoji-bar-4` Touch Support (`wl_touch`)
+
+During `npm install`, `postinstall` also checks whether `~/.config/shoji-bar-4` exists without an AntiWebUI `wl_touch` patch and prompts to apply and build it. You can skip this prompt with `SHOJI_ROTATE_SKIP_ANTIWEBUI_TOUCH=1`, or run it anytime later via:
+
+```bash
+npm run setup:antiwebui-touch
+npm run setup:antiwebui-touch -- --yes --no-build
+```
+
 See [docs/verification-checklist.md](docs/verification-checklist.md) for the full hardware verification checklist.
 
 ## On-Screen Keyboard Helper (`shoji-wm-rotate/osk`)
