@@ -2,6 +2,40 @@ export type RotationAngle = 0 | 90 | 180 | 270;
 
 export type WaylandTransform = 'normal' | '90' | '180' | '270';
 
+/**
+ * Canonical Wayland / Smithay output transform identifiers (counter-clockwise convention).
+ */
+export type OutputTransformName =
+  | 'normal'
+  | '90'
+  | '180'
+  | '270'
+  | 'flipped'
+  | 'flipped-90'
+  | 'flipped-180'
+  | 'flipped-270';
+
+/**
+ * Accepted transform representations from Wayland (`wl_output::Transform`),
+ * ShojiWM (`OutputTransform`), and Smithay (`Transform`).
+ */
+export type OutputTransformInput =
+  | OutputTransformName
+  | 'rotate-90'
+  | 'rotate-180'
+  | 'rotate-270'
+  | 'flipped-rotate-90'
+  | 'flipped-rotate-180'
+  | 'flipped-rotate-270'
+  | 'Normal'
+  | '_90'
+  | '_180'
+  | '_270'
+  | 'Flipped'
+  | 'Flipped90'
+  | 'Flipped180'
+  | 'Flipped270';
+
 export const ANGLE_TO_TRANSFORM: Readonly<Record<RotationAngle, WaylandTransform>> = {
   0: 'normal',
   90: '90',
