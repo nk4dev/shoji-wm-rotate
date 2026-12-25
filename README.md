@@ -160,6 +160,23 @@ This extension only manages and reports the logical output `transform` (`'normal
 
 For environments that need `LIBINPUT_CALIBRATION_MATRIX` values, `shoji-wm-rotate/touch` exports `ANGLE_TO_CALIBRATION_MATRIX`, `getTouchCalibrationMatrix(angle)`, and `transformTouchPoint(u, v, angle)` (which throws `RangeError` for non-finite coordinates).
 
+If you want to enable or verify touchscreen support, first run `npm run verify:touch -- --probe` to inspect detected touch/stylus devices, `SW_TABLET_MODE` switches, IIO accelerometer values, and installed tools:
+
+```bash
+npm run verify:touch -- --probe
+```
+
+To inspect angle-to-matrix mappings or run the interactive verification menu:
+
+```bash
+npm run verify:touch
+npm run verify:touch -- --matrix-all
+npm run verify:touch -- --tablet-mode
+npm run verify:touch -- --install-tools --tablet-mode
+```
+
+See [docs/verification-checklist.md](docs/verification-checklist.md) for the full hardware verification checklist.
+
 ## On-Screen Keyboard Helper (`shoji-wm-rotate/osk`)
 
 `shoji-wm-rotate/osk` exports `OSK_CANDIDATES`, `detectInstalledOsk`, and `buildOskInstallCommand` (`pacman`, `apt`, `dnf`).
