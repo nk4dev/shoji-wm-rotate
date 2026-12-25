@@ -42,6 +42,13 @@ export type CalibrationMatrixHandler = (
   angle: RotationAngle,
 ) => void | Promise<void>;
 
+export interface TouchCalibrationAdjustment {
+  offsetX?: number | undefined;
+  offsetY?: number | undefined;
+  scaleX?: number | undefined;
+  scaleY?: number | undefined;
+}
+
 export interface RotateExtensionOptions {
   outputName: string;
   applyTransform: ApplyTransformFn;
@@ -56,6 +63,8 @@ export interface RotateExtensionOptions {
   onError?: RotateErrorHandler;
   /** Optional callback invoked with the corresponding `LIBINPUT_CALIBRATION_MATRIX` after each successful rotation. */
   onCalibrationMatrix?: CalibrationMatrixHandler;
+  /** Optional touch calibration offset/scale adjustment combined with rotation matrices. */
+  calibrationAdjustment?: TouchCalibrationAdjustment;
 }
 
 export interface RotateState {

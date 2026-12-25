@@ -1,4 +1,5 @@
-import type { RotationAngle } from './types.js';
+import type { RotationAngle, TouchCalibrationAdjustment } from './types.js';
+export type { TouchCalibrationAdjustment };
 
 /**
  * Row-major 2x3 affine transformation matrix compatible with
@@ -24,18 +25,39 @@ export const ANGLE_TO_CALIBRATION_MATRIX: Readonly<Record<RotationAngle, Calibra
 };
 
 /**
- * Returns a copy of the 6-element `LIBINPUT_CALIBRATION_MATRIX` for `angle`.
+ * Returns a copy of the 6-element `LIBINPUT_CALIBRATION_MATRIX` for `angle`,
+ * optionally combined with logical scale/offset calibration adjustments.
  */
-export function getTouchCalibrationMatrix(angle: RotationAngle): [
-  number,
-  number,
-  number,
-  number,
-  number,
-  number,
-] {
-  const matrix = ANGLE_TO_CALIBRATION_MATRIX[angle];
-  return [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]];
+export function getTouchCalibrationMatrix(
+  angle: RotationAngle,
+  adjustment?: TouchCalibrationAdjustment,
+): [number, number, number, number, number, number] {
+  const [a, b, c, d, e, f] = ANGLE_TO_CALIBRATION_MATRIX[angle];
+  if (!adjustment) {
+    return [a, b, c, d, e, f];
+  }
+  const scaleX = adjustment.scaleX ?? 1;
+  const scaleY = adjustment.scaleY ?? 1;
+  const offsetX = adjustment.offsetX ?? 0;
+  const offsetY = adjustment.offsetY ?? 0;
+  for (const [label, value] of [
+    ['scaleX', scaleX],
+    ['scaleY', scaleY],
+    ['offsetX', offsetX],
+    ['offsetY', offsetY],
+  ] as const) {
+    if (!Number.isFinite(value)) {
+      throw new RangeError(`${label} must be a finite number. Received ${String(value)}.`);
+    }
+  }
+  return [
+    scaleX * a,
+    scaleX * b,
+    scaleX * c + offsetX,
+    scaleY * d,
+    scaleY * e,
+    scaleY * f + offsetY,
+  ];
 }
 
 /**
@@ -63,11 +85,16 @@ export function transformTouchPoint(
  * Formats the 6-element `LIBINPUT_CALIBRATION_MATRIX` as a space-separated string
  * suitable for udev rules or environment variables.
  */
-export function formatLibinputCalibrationMatrix(angle: RotationAngle): string {
-  return ANGLE_TO_CALIBRATION_MATRIX[angle].join(' ');
+export function formatLibinputCalibrationMatrix(
+  angle: RotationAngle,
+  adjustment?: TouchCalibrationAdjustment,
+): string {
+  return getTouchCalibrationMatrix(angle, adjustment)
+    .map((n) => (Object.is(n, -0) ? 0 : Number(n.toFixed(6))))
+    .join(' ');
 }
 
-export interface TouchUdevRuleOptions {
+export interface TouchUdevRuleOptions extends TouchCalibrationAdjustment {
   /** Input device name as reported by libinput / `/proc/bus/input/devices` (e.g. `'ELAN9008:00 04F3:2C82'`). */
   deviceName: string;
   /** Target display rotation angle. */
@@ -79,14 +106,21 @@ export interface TouchUdevRuleOptions {
  * to a specific touchscreen or stylus device. Pure string helper; does not write files.
  */
 export function generateTouchUdevRule(options: TouchUdevRuleOptions): string {
-  const { deviceName, angle } = options;
+  const { deviceName, angle, offsetX, offsetY, scaleX, scaleY } = options;
   if (typeof deviceName !== 'string' || deviceName.trim().length === 0) {
     throw new TypeError('deviceName must be a non-empty string.');
   }
   if (/["\\\r\n]/.test(deviceName)) {
     throw new RangeError('deviceName must not contain quotes, backslashes, or newlines.');
   }
-  const matrix = formatLibinputCalibrationMatrix(angle);
+  const adjustment =
+    offsetX !== undefined ||
+    offsetY !== undefined ||
+    scaleX !== undefined ||
+    scaleY !== undefined
+      ? { offsetX, offsetY, scaleX, scaleY }
+      : undefined;
+  const matrix = formatLibinputCalibrationMatrix(angle, adjustment);
   return `ACTION=="add|change", ATTRS{name}=="${deviceName}", ENV{LIBINPUT_CALIBRATION_MATRIX}="${matrix}"`;
 }
 

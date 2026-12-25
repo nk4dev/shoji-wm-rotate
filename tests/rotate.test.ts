@@ -590,6 +590,19 @@ describe('touch helper', () => {
       () => generateTouchUdevRule({ deviceName: 'bad"name', angle: 0 }),
       RangeError,
     );
+
+    assert.deepEqual(
+      getTouchCalibrationMatrix(0, { offsetY: 0.02, scaleY: 0.98 }),
+      [1, 0, 0, 0, 0.98, 0.02],
+    );
+    assert.equal(
+      generateTouchUdevRule({
+        deviceName: 'ELAN9008:00 04F3:2C82',
+        angle: 0,
+        offsetY: 0.02,
+      }),
+      'ACTION=="add|change", ATTRS{name}=="ELAN9008:00 04F3:2C82", ENV{LIBINPUT_CALIBRATION_MATRIX}="1 0 0 0 1 0.02"',
+    );
   });
 
   it('normalizes touch swipe deltas for naturalSwipe, per-axis inversion, and rotation', () => {
