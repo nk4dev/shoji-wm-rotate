@@ -17,6 +17,7 @@ import {
   formatLibinputCalibrationMatrix,
   generateTouchUdevRule,
   getTouchCalibrationMatrix,
+  normalizeTouchSwipe,
   transformTouchPoint,
 } from '../dist/touch.js';
 import {
@@ -588,6 +589,52 @@ describe('touch helper', () => {
     assert.throws(
       () => generateTouchUdevRule({ deviceName: 'bad"name', angle: 0 }),
       RangeError,
+    );
+  });
+
+  it('normalizes touch swipe deltas for naturalSwipe, per-axis inversion, and rotation', () => {
+    const sample = {
+      deltaX: 12,
+      deltaY: -8,
+      totalX: 40,
+      totalY: -20,
+      velocityX: 100,
+      velocityY: -50,
+      fingers: 3,
+    };
+
+    assert.deepEqual(normalizeTouchSwipe(sample, { naturalSwipe: true }), {
+      deltaX: -12,
+      deltaY: 8,
+      totalX: -40,
+      totalY: 20,
+      velocityX: -100,
+      velocityY: 50,
+      fingers: 3,
+    });
+
+    assert.deepEqual(
+      normalizeTouchSwipe(sample, {
+        naturalSwipe: true,
+        invertVertical: false,
+      }),
+      {
+        deltaX: -12,
+        deltaY: -8,
+        totalX: -40,
+        totalY: -20,
+        velocityX: -100,
+        velocityY: -50,
+        fingers: 3,
+      },
+    );
+
+    assert.deepEqual(
+      normalizeTouchSwipe(
+        { deltaX: 10, deltaY: 5 },
+        { angle: 90 },
+      ),
+      { deltaX: -5, deltaY: 10 },
     );
   });
 });
