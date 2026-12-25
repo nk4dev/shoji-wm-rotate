@@ -14,6 +14,8 @@ import {
 } from '../dist/sensor.js';
 import {
   ANGLE_TO_CALIBRATION_MATRIX,
+  applyTouchUdevCalibration,
+  buildTouchUdevRulesFile,
   formatLibinputCalibrationMatrix,
   generateTouchUdevRule,
   getTouchCalibrationMatrix,
@@ -603,6 +605,26 @@ describe('touch helper', () => {
       }),
       'ACTION=="add|change", ATTRS{name}=="ELAN9008:00 04F3:2C82", ENV{LIBINPUT_CALIBRATION_MATRIX}="1 0 0 0 1 0.02"',
     );
+
+    const fileContent = buildTouchUdevRulesFile({
+      deviceNames: ['ELAN9008:00 04F3:2C82', 'ELAN9008:00 04F3:2C82 Stylus'],
+      angle: 180,
+    });
+    assert.match(fileContent, /ELAN9008:00 04F3:2C82"/);
+    assert.match(fileContent, /ELAN9008:00 04F3:2C82 Stylus"/);
+    assert.match(fileContent, /-1 0 1 0 -1 1/);
+  });
+
+  it('applies udev calibration rules gracefully when permission fails', async () => {
+    const res = await applyTouchUdevCalibration({
+      deviceNames: ['ELAN9008:00 04F3:2C82'],
+      angle: 90,
+      writeRulesFile: () => {
+        throw new Error('EACCES: permission denied');
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? '', /EACCES/);
   });
 
   it('normalizes touch swipe deltas for naturalSwipe, per-axis inversion, and rotation', () => {
