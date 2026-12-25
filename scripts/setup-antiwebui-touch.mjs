@@ -66,6 +66,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for State {
                 state.active_touch_id = Some(id);
                 state.touch_here = true;
                 state.touch_pos = (x, y);
+                state.touch_down_pos = (x, y);
+                state.touch_scrolling = false;
                 state.pointer_surface = surface_id(&surface);
                 state.pointer_pos = (x, y);
                 state.input_serial = serial;
@@ -84,17 +86,56 @@ impl Dispatch<wl_touch::WlTouch, ()> for State {
                     time,
                 });
             }
-            wl_touch::Event::Motion { id, x, y, .. } => {
+            wl_touch::Event::Motion { time, id, x, y } => {
                 if state.active_touch_id != Some(id) || !state.touch_here {
                     return;
                 }
+                let prev = state.touch_pos;
                 state.touch_pos = (x, y);
                 state.pointer_pos = (x, y);
                 let position = state.physical(x, y);
-                state.events.push(WindowEvent::PointerMoved {
-                    position,
-                    modifiers,
-                });
+
+                if !state.touch_scrolling {
+                    let total_dx = (x - state.touch_down_pos.0).abs();
+                    let total_dy = (y - state.touch_down_pos.1).abs();
+                    if total_dy > 10.0 && total_dy > total_dx * 1.2 {
+                        state.touch_scrolling = true;
+                        state.events.push(WindowEvent::PointerButton {
+                            position,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            time,
+                        });
+                        state.events.push(WindowEvent::PointerLeft);
+                        let dy = ((y - prev.1) * state.scale.as_f64()) as f32;
+                        state.events.push(WindowEvent::Scroll {
+                            position,
+                            delta_x: 0.0,
+                            delta_y: dy,
+                            modifiers,
+                            source: ScrollSource::Touchpad,
+                            phase: ScrollPhase::Began,
+                            time,
+                        });
+                        return;
+                    }
+                    state.events.push(WindowEvent::PointerMoved {
+                        position,
+                        modifiers,
+                    });
+                } else {
+                    let dy = ((y - prev.1) * state.scale.as_f64()) as f32;
+                    state.events.push(WindowEvent::Scroll {
+                        position,
+                        delta_x: 0.0,
+                        delta_y: dy,
+                        modifiers,
+                        source: ScrollSource::Touchpad,
+                        phase: ScrollPhase::Moved,
+                        time,
+                    });
+                }
             }
             wl_touch::Event::Up { serial, time, id } => {
                 if state.active_touch_id != Some(id) {
@@ -102,33 +143,59 @@ impl Dispatch<wl_touch::WlTouch, ()> for State {
                 }
                 state.active_touch_id = None;
                 let was_here = std::mem::take(&mut state.touch_here);
+                let was_scrolling = std::mem::take(&mut state.touch_scrolling);
                 state.input_serial = serial;
                 if was_here {
                     let (x, y) = state.touch_pos;
                     let position = state.physical(x, y);
-                    state.events.push(WindowEvent::PointerButton {
-                        position,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        modifiers,
-                        time,
-                    });
-                    state.events.push(WindowEvent::PointerLeft);
+                    if was_scrolling {
+                        state.events.push(WindowEvent::Scroll {
+                            position,
+                            delta_x: 0.0,
+                            delta_y: 0.0,
+                            modifiers,
+                            source: ScrollSource::Touchpad,
+                            phase: ScrollPhase::Lifted { fling: true },
+                            time,
+                        });
+                    } else {
+                        state.events.push(WindowEvent::PointerButton {
+                            position,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            time,
+                        });
+                        state.events.push(WindowEvent::PointerLeft);
+                    }
                 }
             }
             wl_touch::Event::Cancel => {
                 state.active_touch_id = None;
+                let was_scrolling = std::mem::take(&mut state.touch_scrolling);
                 if std::mem::take(&mut state.touch_here) {
                     let (x, y) = state.touch_pos;
                     let position = state.physical(x, y);
-                    state.events.push(WindowEvent::PointerButton {
-                        position,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        modifiers,
-                        time: 0,
-                    });
-                    state.events.push(WindowEvent::PointerLeft);
+                    if was_scrolling {
+                        state.events.push(WindowEvent::Scroll {
+                            position,
+                            delta_x: 0.0,
+                            delta_y: 0.0,
+                            modifiers,
+                            source: ScrollSource::Touchpad,
+                            phase: ScrollPhase::Lifted { fling: false },
+                            time: 0,
+                        });
+                    } else {
+                        state.events.push(WindowEvent::PointerButton {
+                            position,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            time: 0,
+                        });
+                        state.events.push(WindowEvent::PointerLeft);
+                    }
                 }
             }
             _ => {}
@@ -199,7 +266,9 @@ export function patchStateRsContent(source) {
     pub touch: Option<wl_touch::WlTouch>,
     pub active_touch_id: Option<i32>,
     pub touch_here: bool,
-    pub touch_pos: (f64, f64),`,
+    pub touch_pos: (f64, f64),
+    pub touch_down_pos: (f64, f64),
+    pub touch_scrolling: bool,`,
   );
 
   const initTarget = '            pointer: None,';
@@ -212,7 +281,9 @@ export function patchStateRsContent(source) {
             touch: None,
             active_touch_id: None,
             touch_here: false,
-            touch_pos: (0.0, 0.0),`,
+            touch_pos: (0.0, 0.0),
+            touch_down_pos: (0.0, 0.0),
+            touch_scrolling: false,`,
   );
 
   const seatTarget = `        if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
