@@ -89,3 +89,87 @@ export function generateTouchUdevRule(options: TouchUdevRuleOptions): string {
   const matrix = formatLibinputCalibrationMatrix(angle);
   return `ACTION=="add|change", ATTRS{name}=="${deviceName}", ENV{LIBINPUT_CALIBRATION_MATRIX}="${matrix}"`;
 }
+
+export interface SwipeDelta {
+  deltaX: number;
+  deltaY: number;
+  totalX?: number;
+  totalY?: number;
+  velocityX?: number;
+  velocityY?: number;
+}
+
+export interface TouchSwipeOrientationOptions {
+  /**
+   * Shorthand to invert both swipe axes so movement matches natural finger direction
+   * when Linux/compositor defaults feel reversed. Defaults to `false`.
+   */
+  naturalSwipe?: boolean;
+  /** Invert horizontal swipe delta (`deltaX`, `totalX`, `velocityX`). Overrides `naturalSwipe`. */
+  invertHorizontal?: boolean;
+  /** Invert vertical swipe delta (`deltaY`, `totalY`, `velocityY`). Overrides `naturalSwipe`. */
+  invertVertical?: boolean;
+  /**
+   * Optional display rotation angle (`0 | 90 | 180 | 270`) to rotate swipe vectors
+   * into the logical output orientation. Defaults to `0`.
+   */
+  angle?: RotationAngle;
+}
+
+function transformVector(
+  x: number,
+  y: number,
+  angle: RotationAngle,
+  invertX: boolean,
+  invertY: boolean,
+): TouchPoint {
+  const sx = invertX ? -x : x;
+  const sy = invertY ? -y : y;
+  // Reuse the linear 2x2 rotation part [a, b; d, e] of ANGLE_TO_CALIBRATION_MATRIX.
+  const [a, b, , d, e] = ANGLE_TO_CALIBRATION_MATRIX[angle];
+  return {
+    x: a * sx + b * sy,
+    y: d * sx + e * sy,
+  };
+}
+
+/**
+ * Normalizes a swipe/gesture event (`deltaX`/`deltaY` and optional `totalX`/`totalY`,
+ * `velocityX`/`velocityY`) according to axis inversion and display rotation options.
+ * Returns a new object without mutating the input event.
+ */
+export function normalizeTouchSwipe<T extends SwipeDelta>(
+  event: T,
+  options: TouchSwipeOrientationOptions = {},
+): T {
+  const angle: RotationAngle = options.angle ?? 0;
+  const invertX = options.invertHorizontal ?? options.naturalSwipe ?? false;
+  const invertY = options.invertVertical ?? options.naturalSwipe ?? false;
+
+  const delta = transformVector(event.deltaX, event.deltaY, angle, invertX, invertY);
+  const next: T = {
+    ...event,
+    deltaX: delta.x,
+    deltaY: delta.y,
+  };
+
+  if (typeof event.totalX === 'number' && typeof event.totalY === 'number') {
+    const total = transformVector(event.totalX, event.totalY, angle, invertX, invertY);
+    next.totalX = total.x;
+    next.totalY = total.y;
+  }
+
+  if (typeof event.velocityX === 'number' && typeof event.velocityY === 'number') {
+    const velocity = transformVector(
+      event.velocityX,
+      event.velocityY,
+      angle,
+      invertX,
+      invertY,
+    );
+    next.velocityX = velocity.x;
+    next.velocityY = velocity.y;
+  }
+
+  return next;
+}
