@@ -34,6 +34,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test tests/rotate.test.ts",
     "check:osk": "node scripts/check-osk.mjs",
+    "verify:touch": "node scripts/verify-touch-rotation.mjs",
     "postinstall": "node scripts/check-osk.mjs"
   },
   "repository": {
